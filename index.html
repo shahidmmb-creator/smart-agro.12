@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Agro Leaf Scanner</title>
+    
+    <script src="edge-impulse-standalone.js"></script>
+    
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; text-align: center; background: #f4f6f9; margin: 0; padding: 20px; color: #333; }
+        .container { max-width: 500px; margin: 0 auto; background: white; padding: 20px; border-radius: 15px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        h2 { color: #2e7d32; margin-top: 0; }
+        #camera-view { width: 100%; max-width: 400px; border-radius: 10px; border: 3px solid #2e7d32; background: #000; }
+        .status-box { margin: 20px auto; padding: 15px; width: 90%; border-radius: 8px; font-weight: bold; font-size: 16px; transition: all 0.3s ease; }
+        .searching { background: #e3f2fd; color: #0d47a1; border: 1px solid #90caf9; }
+        .warning { background: #ffebee; color: #c62828; border: 1px solid #ef9a9a; }
+        .success { background: #e8f5e9; color: #2e7d32; border: 1px solid #a5d6a7; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>🌱 Smart Agro Leaf Scanner</h2>
+    <p style="font-size: 14px; color: #666;">ফোনের ব্যাক ক্যামেরাটি পাতার সামনে স্থির করে ধরুন</p>
+    
+    <video id="camera-view" autoplay playsinline></video>
+    
+    <div id="status" class="status-box searching">⏳ সিস্টেম চালু হচ্ছে এবং মডেল লোড করা হচ্ছে...</div>
+</div>
+
+<script>
+    const GEMINI_API_KEY = "AQ.Ab8RN6I5X8_SH0WRHOHwpvEeR3q1iDVxzVd8a5qoJy2RCIZQ_g";
+    const TELEGRAM_TOKEN = "AAESEn0xJG6QQFopXePEGYIX2Q6Davm7KHw";
+    const CHAT_ID = "8994677654";
+
+    const video = document.getElementById('camera-view');
+    const statusDiv = document.getElementById('status');
+    let isProcessing = false;
+    let classifier;
+
+    window.addEventListener('DOMContentLoaded', async () => {
+        try {
+            statusDiv.innerText = "🧠 এজ ইমপালস মডেল লোড হচ্ছে...";
+            classifier = new EdgeImpulseClassifier();
+            await classifier.init();
+            statusDiv.innerText = "🔍 মডেল রেডি! পাতা স্ক্যান করার জন্য ক্যামেরা তাক করুন...";
+        } catch (e) {
+            console.error(e);
+            statusDiv.className = "status-box warning";
+            statusDiv.innerText = "❌ মডেল ফাইলটি পাওয়া যায়নি! edge-impulse-standalone.js ফাইলটি এই ফোল্ডারে আছে কি না চেক করুন।";
+        }
+    });
+
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } })
+        .then(stream => { video.srcObject = stream; })
+        .catch(err => { 
+            alert("ক্যামেরা অন করা যায়নি! ব্রাউজারে ক্যামেরা পারমিশন 'Allow' করুন।"); 
+        });
+
+    video.addEventListener('play', () => {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+
+        setInterval(async () => {
+            if (isProcessing || !classifier) return;
+
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            
+            try {
+                const result = await classifier.classify(imgData.data);
+                let unhealthyScore = 0;
+                
+                result.results.forEach(res => {
+                    if (res.label.toLowerCase() === 'unhealthy' || res.label.toLowerCase() === 'disease') {
+                        unhealthyScore = res.value; 
+                    }
+                });
+
+                if (unhealthyScore > 0.8) {
+                    isProcessing = true; 
+                    statusDiv.className = "status-box warning";
+                    statusDiv.innerText = "⚠️ পাতায় রোগ সনাক্ত হয়েছে! জেমিনিকে পাঠানো হচ্ছে...";
+
+                    const base64Image = canvas.toDataURL('image/jpeg').split(',')[1];
+                    await processWithGeminiAndTelegram(base64Image);
+                    
+                    setTimeout(() => { isProcessing = false; }, 15000);
+                } else {
+                    statusDiv.className = "status-box searching";
+                    statusDiv.innerText = "🔍 স্ক্যান চলছে... আপনার গাছটি সুস্থ ও নিরাপদ আছে।";
+                }
+            } catch (err) {
+                console.error(err);
+            }
+        }, 2500); 
+    });
+
+    async function processWithGeminiAndTelegram(base64Data) {
+        try {
+            const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${GEMINI_API_KEY}`;
+            const prompt = "This plant leaf is infected. Look at the image carefully, identify the specific disease name clearly, and write a precise 2-line solution/medicine prescription in plain Bengali language for an ordinary farmer. Do not include formatting marks like markdown stars.";
+            
+            const response = await fetch(geminiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{
+                        parts: [{ text: prompt }, { inlineData: { mimeType: "image/jpeg", data: base64Data } }]
+                    }]
+                })
+            });
+
+            const data = await response.json();
+            const aiResponse = data.contents[0].parts[0].text.trim();
+
+            const telegramUrl = `https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`;
+            await fetch(telegramUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    chat_id: CHAT_ID,
+                    text: `🍁 *অসুস্থ উদ্ভিদ এলার্ট!*\n\n🔬 *রোগের নাম ও সমাধান:*\n${aiResponse}`,
+                    parse_mode: "Markdown"
+                })
+            });
+
+            statusDiv.className = "status-box success";
+            statusDiv.innerText = "✅ কৃষকের টেলিগ্রামে অটোমেটিক প্রেসক্রিপশন পাঠানো হয়েছে!";
+
+        } catch (error) {
+            console.error(error);
+            statusDiv.className = "status-box warning";
+            statusDiv.innerText = "❌ ডাটা পাঠাতে সমস্যা হয়েছে।";
+            isProcessing = false;
+        }
+    }
+</script>
+
+</body>
+</html>
